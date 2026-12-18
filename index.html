@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E-Axis PCP Concrete Extruder Simulation</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>E-Axis PCP Concrete Extruder Sim</h1>
+        <div class="subtitle">Hopper Auger Lock-In → Blue PCP Rotor-Stator → Concrete Mixer &amp; Extrusion</div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <button id="playBtn" class="primary">Play</button>
+      <button id="pauseBtn">Pause</button>
+      <button id="stepBtn">Step</button>
+      <button id="resetBtn">Reset</button>
+      <select id="speedSelect" title="Simulation speed">
+        <option value="0.25">0.25x</option>
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="2">2.0x</option>
+      </select>
+      <button id="exportBtn">Export CSV</button>
+      <span id="backendBadge" class="badge">Backend: Standalone Browser</span>
+      <span id="alarmBadge" class="badge NORMAL">NORMAL</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage-col">
+      <div class="viewport-wrap">
+        <div id="viewport"></div>
+
+        <div class="viewport-hud">
+          <div class="hud-metrics">
+            <div class="metric-card"><div class="k">Flow Rate</div><div class="v" id="mFlow">0.0 L/m</div></div>
+            <div class="metric-card"><div class="k">PCP Pressure</div><div class="v" id="mPressure">0.0 bar</div></div>
+            <div class="metric-card"><div class="k">Motor Torque</div><div class="v" id="mTorque">0.0 N·m</div></div>
+            <div class="metric-card"><div class="k">Stator Temp</div><div class="v" id="mTemp">28.0 °C</div></div>
+            <div class="metric-card"><div class="k">Vol. Eff</div><div class="v" id="mEff">100%</div></div>
+          </div>
+
+          <div class="hud-pills">
+            <button id="xrayBtn" class="active">X-Ray Housings</button>
+            <button id="camResetBtn">Reset View</button>
+          </div>
+        </div>
+
+        <div class="explode-bar">
+          <span>Exploded View</span>
+          <input id="explodeSlider" type="range" min="0" max="100" value="0" style="width:140px;" />
+          <span id="explodeVal">0%</span>
+        </div>
+      </div>
+
+      <div class="chart-panel">
+        <div class="chart-header">
+          <span>Live Telemetry Stream</span>
+          <div class="legend">
+            <span style="color:#38bdf8">Flow (L/min)</span>
+            <span style="color:#f59e0b">Pressure (bar)</span>
+            <span style="color:#f43f5e">Torque (N·m)</span>
+            <span style="color:#a855f7">Stator Temp (°C)</span>
+          </div>
+        </div>
+        <canvas id="telemetryCanvas"></canvas>
+      </div>
+    </section>
+
+    <aside class="side-col">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tabPhysics">Physics</button>
+        <button class="tab-btn" data-tab="tabFaults">Faults</button>
+        <button class="tab-btn" data-tab="tabMaint">Teardown</button>
+      </div>
+
+      <div id="tabPhysics" class="tab-body">
+        <div class="control-group">
+          <div class="control-label"><span>PCP / Auger Drive Speed</span><span id="rpmVal">120 RPM</span></div>
+          <input id="rpmSlider" type="range" min="0" max="500" step="5" value="120" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Mixer Motor Speed (350–400)</span><span id="mixerRpmVal">375 RPM</span></div>
+          <input id="mixerRpmSlider" type="range" min="0" max="500" step="5" value="375" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Gearbox Ratio</span><span id="gearVal">4.0 : 1</span></div>
+          <input id="gearSlider" type="range" min="1" max="10" step="0.5" value="4" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Concrete Viscosity</span><span id="viscVal">35 Pa·s</span></div>
+          <input id="viscSlider" type="range" min="10" max="90" step="1" value="35" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Nozzle Restriction</span><span id="nozzleVal">25%</span></div>
+          <input id="nozzleSlider" type="range" min="0" max="1" step="0.01" value="0.25" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>PCP Stator Wear</span><span id="wearVal">5%</span></div>
+          <input id="wearSlider" type="range" min="0" max="1" step="0.01" value="0.05" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Hopper Fill Level</span><span id="hopperVal">85%</span></div>
+          <input id="hopperSlider" type="range" min="0" max="1" step="0.01" value="0.85" />
+        </div>
+
+        <div class="card">
+          <h3>Click any 3D part to inspect</h3>
+          <p>Use <strong>X-Ray Housings</strong> to view the internal auger lock-in and eccentric PCP rotor inside the blue stator.</p>
+        </div>
+      </div>
+
+      <div id="tabFaults" class="tab-body hidden">
+        <div class="mystery-box">
+          <strong>Team Mystery Fault Challenge</strong>
+          <button id="startMysteryBtn" class="primary" style="width:100%;margin-top:6px;">Start Mystery Challenge</button>
+          <select id="mysteryGuess"></select>
+          <button id="checkMysteryBtn" style="width:100%;">Check Diagnosis</button>
+          <p id="mysteryFeedback" style="font-size:12px;margin:6px 0 0 0;color:#fde68a;"></p>
+        </div>
+
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Inject Scenario Preset:</div>
+        <div id="scenarioList"></div>
+      </div>
+
+      <div id="tabMaint" class="tab-body hidden">
+        <div class="card">
+          <h3 id="partTitle">Select a part or teardown step</h3>
+          <p id="partRole">Click any sub-assembly in 3D or a step below to highlight it and adjust exploded view.</p>
+          <p id="partCheck" style="margin-top:6px;color:#93c5fd;"></p>
+        </div>
+
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Teardown &amp; Inspection Sequence:</div>
+        <div id="maintenanceList"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
