@@ -67,6 +67,7 @@ export class EAxisViewport {
     this.selectedKey = null;
     this.extrudeDrops = [];
     this.flowPlugs = [];
+    this.rockChunks = [];
     this.actigelDrops = [];
     this.simState = {
       motor_angle: 0,
@@ -77,9 +78,12 @@ export class EAxisViewport {
       pressure_bar: 0,
       stator_temp_c: 28,
       air_bubble_factor: 1,
+      mixer_plug_level: 0,
+      slump_index: 1.0,
       alarm: "NORMAL",
     };
     this.actigelDose = 0.5;
+    this.materialType = "standard";
 
     this._initScene();
     this._buildMachine();
@@ -451,18 +455,41 @@ export class EAxisViewport {
     ]);
     const plugGeo = new THREE.SphereGeometry(0.032, 12, 12);
     plugGeo.scale(1.35, 0.88, 0.88);
+    const rockGeo = new THREE.DodecahedronGeometry(0.017, 0);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.95 });
     for (let i = 0; i < 26; i++) {
       const plugMat = this.mats.concrete.clone();
       const m = new THREE.Mesh(plugGeo, plugMat);
       m.visible = false;
       this.scene.add(m);
       this.flowPlugs.push({ mesh: m, phase: i / 26 });
+
+      const rock = new THREE.Mesh(rockGeo, rockMat);
+      rock.visible = false;
+      this.scene.add(rock);
+      this.rockChunks.push({ mesh: rock, phase: (i + 0.35) / 26, rotSpeed: (i % 3) + 1 });
     }
+
+    // Progressive Mixer Plugging Core (builds up inside mixer barrel as Acti-Gel overdoses or rocks bridge)
+    const plugCoreGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.38, 18);
+    plugCoreGeo.rotateZ(Math.PI / 2);
+    this.mixerPlugMat = new THREE.MeshStandardMaterial({
+      color: 0xd97706,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.25,
+      roughness: 0.85,
+      transparent: true,
+      opacity: 0.0,
+    });
+    this.mixerPlugCore = new THREE.Mesh(plugCoreGeo, this.mixerPlugMat);
+    this.mixerPlugCore.position.set(0.72, -0.18, 0);
+    this.mixerPlugCore.visible = false;
+    this.scene.add(this.mixerPlugCore);
 
     // Extruded Concrete Bead Stream (right of nozzle)
     const beadGeo = new THREE.SphereGeometry(0.026, 12, 12);
     for (let i = 0; i < 18; i++) {
-      const m = new THREE.Mesh(beadGeo, this.mats.concrete);
+      const m = new THREE.Mesh(beadGeo, this.mats.concrete.clone());
       m.visible = false;
       this.scene.add(m);
       this.extrudeDrops.push({ mesh: m, phase: i / 18 });
@@ -494,6 +521,10 @@ export class EAxisViewport {
 
   setActigelDose(dose) {
     this.actigelDose = dose;
+  }
+
+  setMaterialType(type) {
+    this.materialType = type;
   }
 
   setExplode(fraction) {
@@ -612,31 +643,59 @@ export class EAxisViewport {
     }
 
     // Acti-Gel dosing pulses traveling up the injection tube into the mixer
-    const doseSpeed = this.actigelDose > 0.02 && st.flow_lpm > 0.1 ? 0.012 * (0.4 + this.actigelDose) : 0;
+    const doseSpeed = this.actigelDose > 0.02 && st.flow_lpm > 0.05 ? 0.008 + 0.022 * this.actigelDose : 0;
     this.actigelDrops.forEach((d) => {
       if (doseSpeed > 0 && this.showPlugs) {
         // Move from supply end (u=1) into mixer check-valve (u=0)
         d.phase = (d.phase - doseSpeed + 1.0) % 1.0;
         d.mesh.visible = true;
+        const scale = 0.75 + 0.9 * this.actigelDose;
+        d.mesh.scale.setScalar(scale);
         d.mesh.position.copy(this.actigelTubeCurve.getPoint(d.phase));
       } else {
         d.mesh.visible = false;
       }
     });
 
+    // Progressive Mixer Plugging Core inside mixer barrel
+    const plugLvl = st.mixer_plug_level || 0;
+    if (plugLvl > 0.06 && this.explodeCurrent < 0.35) {
+      this.mixerPlugCore.visible = true;
+      const radialScale = 0.35 + 0.72 * plugLvl;
+      this.mixerPlugCore.scale.set(0.55 + 0.45 * plugLvl, radialScale, radialScale);
+      this.mixerPlugMat.opacity = Math.min(0.85, plugLvl * 0.92);
+      this.mixerPlugMat.emissiveIntensity = 0.2 + 0.8 * plugLvl;
+    } else {
+      this.mixerPlugCore.visible = false;
+    }
+
+    // Material base tint
+    const baseColors = {
+      standard: [0.60, 0.63, 0.66],
+      wet: [0.66, 0.71, 0.76],
+      dry: [0.72, 0.69, 0.60],
+      rocks: [0.54, 0.56, 0.58],
+      fiber: [0.46, 0.49, 0.54],
+    };
+    const [br, bg, bb] = baseColors[this.materialType] || baseColors.standard;
+
     // Internal Material Flow-Mimicking Plugs
     const flowNorm = Math.min(1.5, st.flow_lpm / 5.5);
-    const isClogged = pBar >= 24 && flowNorm < 0.2;
+    const isClogged = (pBar >= 24 && flowNorm < 0.2) || plugLvl > 0.65;
     const hasMaterial = st.air_bubble_factor > 0.08;
     const plugStep = isClogged ? 0.0005 : 0.0045 * flowNorm;
 
     this.flowPlugs.forEach((p, idx) => {
+      const rock = this.rockChunks[idx];
       if (!this.showPlugs || !hasMaterial || (flowNorm <= 0.02 && !isClogged) || this.explodeCurrent > 0.35) {
         p.mesh.visible = false;
+        if (rock) rock.mesh.visible = false;
         return;
       }
       if (plugStep > 0) {
-        p.phase = (p.phase + plugStep) % 1.0;
+        // Downstream of mixer (u > 0.62) slows down more as mixer plugs up
+        const localStep = p.phase > 0.62 ? plugStep * Math.max(0.08, 1.0 - plugLvl) : plugStep;
+        p.phase = (p.phase + localStep) % 1.0;
       }
       const u = p.phase;
       const showBubble = st.air_bubble_factor < 0.55 && idx % 3 === 0;
@@ -651,28 +710,61 @@ export class EAxisViewport {
       }
       p.mesh.position.copy(pt);
 
-      // Color: clog backup turns amber/red downstream; Acti-Gel enriches cohesion tint after u=0.65
-      if (isClogged && u > 0.58) {
-        p.mesh.material.color.setHex(0xef4444);
-      } else if (u > 0.65 && this.actigelDose > 0.1) {
-        p.mesh.material.color.setRGB(0.55 - 0.1 * this.actigelDose, 0.62 + 0.05 * this.actigelDose, 0.68 + 0.1 * this.actigelDose);
+      // Plug swelling/stiffening after passing Acti-Gel port (u > 0.62)
+      const stiffScale = u > 0.62 ? 0.85 + 0.55 * Math.max(this.actigelDose, plugLvl) : 1.0;
+      p.mesh.scale.setScalar(stiffScale);
+
+      if ((isClogged || plugLvl > 0.45) && u > 0.60) {
+        p.mesh.material.color.setRGB(0.88, 0.32 - 0.18 * plugLvl, 0.14);
+      } else if (u > 0.62 && this.actigelDose > 0.1) {
+        // Acti-Gel enriches/darkens cohesive paste downstream of injection port
+        p.mesh.material.color.setRGB(
+          Math.max(0.25, br - 0.16 * this.actigelDose),
+          Math.max(0.28, bg - 0.06 * this.actigelDose),
+          Math.min(0.85, bb + 0.08 * this.actigelDose)
+        );
       } else {
-        p.mesh.material.color.setHex(0x9ca3af);
+        p.mesh.material.color.setRGB(br, bg, bb);
+      }
+
+      // Show coarse aggregate rock chunks riding in material when "rocks" is selected
+      if (rock && this.materialType === "rocks" && p.mesh.visible) {
+        rock.mesh.visible = true;
+        rock.mesh.position.copy(pt).add(new THREE.Vector3(0.012, 0.015, 0.015));
+        rock.mesh.rotation.x += 0.03 * rock.rotSpeed;
+        rock.mesh.rotation.y += 0.02 * rock.rotSpeed;
+      } else if (rock) {
+        rock.mesh.visible = false;
       }
     });
 
-    // Extruded concrete flow particles exiting nozzle
+    // Extruded concrete flow particles exiting nozzle (reflect slump vs stiffness/plugging!)
     const nozzleX = 1.12 + this.explodeCurrent * 0.45;
     const nozzleY = -0.18 - this.explodeCurrent * 0.25;
+    const slump = st.slump_index ?? 1.0;
     this.extrudeDrops.forEach((d, idx) => {
       if (flowNorm > 0.05) {
         d.phase = (d.phase + 0.008 * flowNorm) % 1.0;
-        const showBubble = st.air_bubble_factor < 0.55 && idx % 3 === 0;
+        const showBubble = (st.air_bubble_factor < 0.55 || plugLvl > 0.6) && idx % 3 === 0;
         d.mesh.visible = !showBubble;
+        // High slump (wet / low Acti-Gel) drops faster and flattens; stiff/high Acti-Gel holds firm bead
+        const dropFactor = 0.14 + 0.22 * slump;
         d.mesh.position.set(
           nozzleX + d.phase * 0.55,
-          nozzleY - 0.24 * d.phase * d.phase,
+          nozzleY - dropFactor * d.phase * d.phase,
           0
+        );
+        if (slump > 1.15) {
+          d.mesh.scale.set(1.35, 0.55, 1.35); // runny flattened puddle
+        } else if (plugLvl > 0.55) {
+          d.mesh.scale.set(0.7, 0.7, 0.7); // choked/broken clumps
+        } else {
+          d.mesh.scale.set(1.15, 0.95, 1.05); // firm print bead
+        }
+        d.mesh.material.color.setRGB(
+          Math.max(0.25, br - 0.15 * this.actigelDose),
+          Math.max(0.28, bg - 0.05 * this.actigelDose),
+          Math.min(0.85, bb + 0.08 * this.actigelDose)
         );
       } else {
         d.mesh.visible = false;

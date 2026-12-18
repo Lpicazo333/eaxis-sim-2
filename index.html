@@ -51,6 +51,7 @@
             <div class="metric-card"><div class="k">PCP Pressure</div><div class="v" id="mPressure">0.0 bar</div></div>
             <div class="metric-card"><div class="k">Motor Torque</div><div class="v" id="mTorque">0.0 N·m</div></div>
             <div class="metric-card"><div class="k">Stator Temp</div><div class="v" id="mTemp">28.0 °C</div></div>
+            <div class="metric-card"><div class="k">Mixer Plug</div><div class="v" id="mPlug">0%</div></div>
             <div class="metric-card"><div class="k">Vol. Eff</div><div class="v" id="mEff">100%</div></div>
           </div>
 
@@ -91,6 +92,16 @@
 
       <div id="tabPhysics" class="tab-body">
         <div class="control-group">
+          <div class="control-label"><span>Material Type / Mix</span><span id="matBadge">Standard</span></div>
+          <select id="materialSelect" style="width:100%;padding:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;">
+            <option value="standard">Standard Print Mortar (35 Pa·s)</option>
+            <option value="wet">Wet / High-Slump Mix (Runny)</option>
+            <option value="dry">Dry / Stiff Mix (High Plug Risk)</option>
+            <option value="rocks">Coarse Aggregate / Rocks (Bridging)</option>
+            <option value="fiber">Fiber-Reinforced Mortar</option>
+          </select>
+        </div>
+        <div class="control-group">
           <div class="control-label"><span>PCP / Auger Drive Speed</span><span id="rpmVal">120 RPM</span></div>
           <input id="rpmSlider" type="range" min="0" max="500" step="5" value="120" />
         </div>
@@ -107,8 +118,9 @@
           <input id="viscSlider" type="range" min="10" max="90" step="1" value="35" />
         </div>
         <div class="control-group">
-          <div class="control-label"><span>Acti-Gel Dosing</span><span id="actigelVal">50%</span></div>
+          <div class="control-label"><span>Acti-Gel Dosing (&gt;70% Plugs Mixer)</span><span id="actigelVal">50%</span></div>
           <input id="actigelSlider" type="range" min="0" max="1" step="0.05" value="0.5" />
+          <div id="actigelHint" style="font-size:11px;color:var(--muted);margin-top:2px;">Optimal cohesion — clean firm extrusion</div>
         </div>
         <div class="control-group">
           <div class="control-label"><span>Nozzle Restriction</span><span id="nozzleVal">25%</span></div>

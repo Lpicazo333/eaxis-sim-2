@@ -3,6 +3,44 @@
  * Allows the dashboard to run immediately with zero installs, or stream from FastAPI.
  */
 
+export const MATERIAL_PROFILES = {
+  standard: {
+    name: "Standard Print Mortar",
+    base_viscosity: 35,
+    plug_tendency: 1.0,
+    rock_factor: 0.0,
+    slump_factor: 1.0,
+  },
+  wet: {
+    name: "Wet / High-Slump Mix",
+    base_viscosity: 16,
+    plug_tendency: 0.35,
+    rock_factor: 0.0,
+    slump_factor: 1.65,
+  },
+  dry: {
+    name: "Dry / Stiff Mix",
+    base_viscosity: 72,
+    plug_tendency: 2.2,
+    rock_factor: 0.15,
+    slump_factor: 0.45,
+  },
+  rocks: {
+    name: "Coarse Aggregate / Rocks",
+    base_viscosity: 52,
+    plug_tendency: 2.5,
+    rock_factor: 1.0,
+    slump_factor: 0.7,
+  },
+  fiber: {
+    name: "Fiber-Reinforced Mortar",
+    base_viscosity: 58,
+    plug_tendency: 1.45,
+    rock_factor: 0.1,
+    slump_factor: 0.65,
+  },
+};
+
 export const SCENARIOS = {
   nominal: {
     name: "Nominal Concrete Extrusion",
@@ -82,6 +120,7 @@ export class LocalPCPSim {
       rpm: 120,
       mixer_rpm: 375,
       gear_ratio: 4.0,
+      material_type: "standard",
       viscosity_pas: 35,
       actigel_dose: 0.5,
       nozzle_restriction: 0.25,
@@ -102,9 +141,18 @@ export class LocalPCPSim {
       stator_temp_c: 28,
       vol_efficiency: 100,
       air_bubble_factor: 1,
+      mixer_plug_level: 0,
+      slump_index: 1.0,
       alarm: "NORMAL",
     };
     this.history = [];
+  }
+
+  setMaterial(type) {
+    const mat = MATERIAL_PROFILES[type] || MATERIAL_PROFILES.standard;
+    this.params.material_type = type;
+    this.params.viscosity_pas = mat.base_viscosity;
+    return mat;
   }
 
   applyScenario(id) {
@@ -141,8 +189,8 @@ export class LocalPCPSim {
     const s = this.state;
     s.t += dt;
 
+    const mat = MATERIAL_PROFILES[p.material_type] || MATERIAL_PROFILES.standard;
     const effectiveHopper = p.fault === "dry_run" ? 0.0 : p.hopper_level;
-    const restriction = p.fault === "clog" ? Math.max(p.nozzle_restriction, 0.94) : p.nozzle_restriction;
     const wear = p.fault === "worn_stator" ? Math.max(p.stator_wear, 0.65) : p.stator_wear;
 
     const motorOmega = (p.rpm * 2 * Math.PI) / 60;
@@ -154,10 +202,26 @@ export class LocalPCPSim {
     s.motor_angle = (s.motor_angle + motorOmega * jamFactor * dt) % (2 * Math.PI);
     s.pcp_angle = (s.pcp_angle + pcpOmega * jamFactor * dt) % (2 * Math.PI);
     s.auger_angle = (s.auger_angle + pcpOmega * 1.15 * jamFactor * dt) % (2 * Math.PI);
-    s.mixer_angle = (s.mixer_angle + mixerOmega * dt) % (2 * Math.PI);
+    s.mixer_angle = (s.mixer_angle + mixerOmega * (1 - 0.55 * s.mixer_plug_level) * dt) % (2 * Math.PI);
 
     const idealFlow = pcpRpm * this.CAVITY_DISP_L_PER_REV * jamFactor;
     const feedFactor = effectiveHopper < 0.15 ? Math.min(1.0, effectiveHopper / 0.15) : 1.0;
+
+    // Progressive mixer plugging driven by Acti-Gel overdosing, dry mix, or rock bridging
+    if (feedFactor > 0.1 && p.rpm > 1.0) {
+      const overdose = Math.max(0, (p.actigel_dose ?? 0.5) - 0.68) / 0.32;
+      const dryness = Math.max(0, (p.viscosity_pas - 48) / 42);
+      const rockBridge = mat.rock_factor * Math.max(0, 0.5 + 0.5 * Math.sin(s.t * 3.1));
+      const shearFlush = Math.max(0.25, (p.mixer_rpm ?? 375) / 375) * (1 - 0.5 * p.nozzle_restriction);
+      const plugRate = (0.18 * Math.pow(overdose, 1.4) + 0.08 * dryness + 0.09 * rockBridge) * mat.plug_tendency;
+      const unplugRate = 0.07 * shearFlush * Math.max(0, 1 - overdose) * (1 - 0.4 * dryness);
+      s.mixer_plug_level = Math.max(0, Math.min(0.98, s.mixer_plug_level + (plugRate - unplugRate) * dt));
+    } else {
+      s.mixer_plug_level = Math.max(0, s.mixer_plug_level - 0.03 * dt);
+    }
+
+    let restriction = Math.max(p.nozzle_restriction, s.mixer_plug_level * 0.96);
+    if (p.fault === "clog") restriction = Math.max(restriction, 0.94);
 
     let airFactor = 1.0;
     if (p.fault === "air_pocket") {
@@ -166,12 +230,16 @@ export class LocalPCPSim {
     }
 
     const restrictionGain = 1.0 + 18.0 * Math.pow(restriction, 3.2);
-    const actigelFactor = 0.85 + 0.35 * (p.actigel_dose ?? 0.5);
+    const actigelFactor = 0.55 + 1.15 * Math.pow(p.actigel_dose ?? 0.5, 1.25);
     const viscosityFactor = Math.max(0.2, (p.viscosity_pas / 35.0) * actigelFactor);
-    const targetPressure = 0.22 * idealFlow * feedFactor * airFactor * viscosityFactor * restrictionGain;
+    const rockPulse = mat.rock_factor > 0.3 && p.rpm > 5 ? 1 + 0.22 * Math.sin(s.t * 11) : 1.0;
+    const targetPressure = 0.22 * idealFlow * feedFactor * airFactor * viscosityFactor * restrictionGain * rockPulse;
 
     const slipCoeff = (0.04 + 0.85 * Math.pow(wear, 1.6)) / Math.max(0.3, viscosityFactor);
-    const netFlow = Math.max(0, idealFlow * feedFactor * airFactor - slipCoeff * s.pressure_bar * 0.35);
+    const netFlow = Math.max(
+      0,
+      idealFlow * feedFactor * airFactor * (1 - 0.75 * s.mixer_plug_level) - slipCoeff * s.pressure_bar * 0.35
+    );
 
     s.pressure_bar += ((targetPressure - s.pressure_bar) / 0.25) * dt;
     s.pressure_bar = Math.max(0, Math.min(45, s.pressure_bar));
@@ -180,15 +248,21 @@ export class LocalPCPSim {
     s.flow_lpm = netFlow;
     s.vol_efficiency = idealFlow > 1e-4 ? (netFlow / idealFlow) * 100 : 100;
     s.air_bubble_factor = airFactor * feedFactor;
+    s.slump_index = Math.max(
+      0.25,
+      Math.min(2.0, mat.slump_factor * (1.25 - 0.85 * (p.actigel_dose ?? 0.5)) * (35 / Math.max(15, p.viscosity_pas)))
+    );
 
     const sealFriction = p.rpm > 0.5 ? 2.4 : 0;
     const dryFriction = p.rpm > 0.5 ? 9.5 * (1 - feedFactor) : 0;
     const viscousDrag = 0.08 * viscosityFactor * pcpRpm + 0.008 * viscosityFactor * (p.mixer_rpm ?? 375);
+    const plugDrag = 26.0 * Math.pow(s.mixer_plug_level, 1.3);
     const hydraulicTorque = (1.35 * s.pressure_bar) / Math.max(1.0, p.gear_ratio / 4.0);
     const jamTorque = p.fault === "auger_jam" && p.rpm > 1 ? 34 + 6 * Math.sin(s.t * 18) : 0;
+    const rockChatter = mat.rock_factor > 0.3 && p.rpm > 5 ? 5.5 * Math.abs(Math.sin(s.t * 14)) : 0;
     const chatter = p.fault === "air_pocket" ? 3.5 * (1 - airFactor) : 0;
 
-    s.torque_nm = sealFriction + dryFriction + viscousDrag + hydraulicTorque + jamTorque + chatter;
+    s.torque_nm = sealFriction + dryFriction + viscousDrag + hydraulicTorque + plugDrag + jamTorque + rockChatter + chatter;
 
     const heatGen = 0.04 * pcpRpm * (1 - 0.75 * feedFactor) + 0.012 * s.torque_nm;
     const cooling = (feedFactor > 0.2 ? 0.08 : 0.015) * (s.stator_temp_c - this.AMBIENT_TEMP_C);
@@ -224,6 +298,8 @@ export class LocalPCPSim {
         stator_temp_c: Number(this.state.stator_temp_c.toFixed(1)),
         vol_efficiency: Number(this.state.vol_efficiency.toFixed(1)),
         air_bubble_factor: Number(this.state.air_bubble_factor.toFixed(2)),
+        mixer_plug_level: Number(this.state.mixer_plug_level.toFixed(3)),
+        slump_index: Number(this.state.slump_index.toFixed(2)),
         alarm: this.state.alarm,
       },
     };

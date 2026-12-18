@@ -1,5 +1,5 @@
 import { EAxisViewport } from "./scene3d.js";
-import { LocalPCPSim, SCENARIOS } from "./physics.js";
+import { LocalPCPSim, SCENARIOS, MATERIAL_PROFILES } from "./physics.js";
 import { TelemetryChart } from "./charts.js";
 import { PARTS_CATALOG, MAINTENANCE_STEPS } from "./partsCatalog.js";
 
@@ -28,6 +28,9 @@ const explodeVal = document.getElementById("explodeVal");
 const backendBadge = document.getElementById("backendBadge");
 const alarmBadge = document.getElementById("alarmBadge");
 const exportBtn = document.getElementById("exportBtn");
+const materialSelect = document.getElementById("materialSelect");
+const matBadge = document.getElementById("matBadge");
+const actigelHint = document.getElementById("actigelHint");
 
 const partTitle = document.getElementById("partTitle");
 const partRole = document.getElementById("partRole");
@@ -92,6 +95,10 @@ function applyPayload(payload) {
   document.getElementById("mPressure").textContent = `${st.pressure_bar.toFixed(1)} bar`;
   document.getElementById("mTorque").textContent = `${st.torque_nm.toFixed(1)} N·m`;
   document.getElementById("mTemp").textContent = `${st.stator_temp_c.toFixed(1)} °C`;
+  const plugPct = Math.round((st.mixer_plug_level || 0) * 100);
+  const plugEl = document.getElementById("mPlug");
+  plugEl.textContent = `${plugPct}%`;
+  plugEl.style.color = plugPct >= 55 ? "#ef4444" : plugPct >= 25 ? "#f59e0b" : "#e2e8f0";
   document.getElementById("mEff").textContent = `${st.vol_efficiency.toFixed(0)}%`;
 
   alarmBadge.textContent = st.alarm;
@@ -114,6 +121,20 @@ const sliderDefs = [
   { id: "hopperSlider", param: "hopper_level", out: "hopperVal", fmt: (v) => `${Math.round(v * 100)}%` },
 ];
 
+function updateActigelHint(dose) {
+  if (!actigelHint) return;
+  if (dose < 0.25) {
+    actigelHint.textContent = "Low dose — runny / high slump at nozzle";
+    actigelHint.style.color = "#38bdf8";
+  } else if (dose <= 0.68) {
+    actigelHint.textContent = "Optimal cohesion — clean firm extrusion";
+    actigelHint.style.color = "#10b981";
+  } else {
+    actigelHint.textContent = "Over-dosed (>70%) — rapid stiffening & mixer plugging!";
+    actigelHint.style.color = "#f59e0b";
+  }
+}
+
 function syncSlidersFromParams(p) {
   for (const s of sliderDefs) {
     const el = document.getElementById(s.id);
@@ -124,8 +145,23 @@ function syncSlidersFromParams(p) {
   }
   if (p.actigel_dose !== undefined) {
     viewport.setActigelDose(p.actigel_dose);
+    updateActigelHint(p.actigel_dose);
+  }
+  if (p.material_type !== undefined && materialSelect) {
+    materialSelect.value = p.material_type;
+    matBadge.textContent = p.material_type.toUpperCase();
+    viewport.setMaterialType(p.material_type);
   }
 }
+
+materialSelect.addEventListener("change", () => {
+  const matType = materialSelect.value;
+  const mat = sim.setMaterial(matType);
+  matBadge.textContent = matType.toUpperCase();
+  viewport.setMaterialType(matType);
+  syncSlidersFromParams(sim.params);
+  sendCmd({ cmd: "set_params", params: { material_type: matType, viscosity_pas: mat.base_viscosity } });
+});
 
 for (const s of sliderDefs) {
   const el = document.getElementById(s.id);
@@ -136,6 +172,7 @@ for (const s of sliderDefs) {
     sim.params[s.param] = val;
     if (s.param === "actigel_dose") {
       viewport.setActigelDose(val);
+      updateActigelHint(val);
     }
     sendCmd({ cmd: "set_params", params: { [s.param]: val } });
   });
