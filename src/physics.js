@@ -126,6 +126,7 @@ export class LocalPCPSim {
       nozzle_restriction: 0.25,
       stator_wear: 0.05,
       hopper_level: 0.85,
+      hopper_auto_drain: false,
       fault: "none",
     };
     this.state = {
@@ -205,7 +206,16 @@ export class LocalPCPSim {
     s.mixer_angle = (s.mixer_angle + mixerOmega * (1 - 0.55 * s.mixer_plug_level) * dt) % (2 * Math.PI);
 
     const idealFlow = pcpRpm * this.CAVITY_DISP_L_PER_REV * jamFactor;
-    const feedFactor = effectiveHopper < 0.15 ? Math.min(1.0, effectiveHopper / 0.15) : 1.0;
+    if (p.hopper_auto_drain && p.fault !== "dry_run" && p.hopper_level > 0 && p.rpm > 0.5) {
+      p.hopper_level = Math.max(0, p.hopper_level - (s.flow_lpm / 60.0) * (dt / 6.0));
+    }
+    const hopperNow = p.fault === "dry_run" ? 0.0 : p.hopper_level;
+    let feedFactor = 1.0;
+    if (hopperNow <= 0.02) {
+      feedFactor = 0.0;
+    } else if (hopperNow < 0.28) {
+      feedFactor = (hopperNow - 0.02) / 0.26;
+    }
 
     // Progressive mixer plugging driven by Acti-Gel overdosing, dry mix, or rock bridging
     if (feedFactor > 0.1 && p.rpm > 1.0) {
@@ -227,6 +237,10 @@ export class LocalPCPSim {
     if (p.fault === "air_pocket") {
       const pulse = 0.5 + 0.5 * Math.sin(s.t * 4.5 + 0.7 * Math.sin(s.t * 1.9));
       airFactor = 0.25 + 0.75 * pulse;
+    } else if (hopperNow > 0.02 && hopperNow < 0.28) {
+      const vortexDepth = 1.0 - (hopperNow - 0.02) / 0.26;
+      const pulse = 0.5 + 0.5 * Math.sin(s.t * 5.2 + 0.9 * Math.sin(s.t * 2.1));
+      airFactor = Math.max(0.15, 1.0 - vortexDepth * 0.75 * (1.0 - pulse));
     }
 
     const restrictionGain = 1.0 + 18.0 * Math.pow(restriction, 3.2);

@@ -1,7 +1,7 @@
 import { EAxisViewport } from "./scene3d.js";
 import { LocalPCPSim, SCENARIOS, MATERIAL_PROFILES } from "./physics.js";
 import { TelemetryChart } from "./charts.js";
-import { PARTS_CATALOG, MAINTENANCE_STEPS } from "./partsCatalog.js";
+import { PARTS_CATALOG, ASSEMBLY_STAGES } from "./partsCatalog.js";
 
 const sim = new LocalPCPSim();
 let running = false;
@@ -31,6 +31,14 @@ const exportBtn = document.getElementById("exportBtn");
 const materialSelect = document.getElementById("materialSelect");
 const matBadge = document.getElementById("matBadge");
 const actigelHint = document.getElementById("actigelHint");
+const autoDrainChk = document.getElementById("autoDrainChk");
+const refillBtn = document.getElementById("refillBtn");
+const hopperHint = document.getElementById("hopperHint");
+const asmStatus = document.getElementById("asmStatus");
+const asmStageHeader = document.getElementById("asmStageHeader");
+
+let trainMode = null; // null | "disassemble" | "reassemble"
+let installedStages = new Set([1, 2, 3, 4]);
 
 const partTitle = document.getElementById("partTitle");
 const partRole = document.getElementById("partRole");
@@ -46,7 +54,12 @@ function showPartInspector(key) {
 
 const viewport = new EAxisViewport(viewportEl, (key) => {
   showPartInspector(key);
-  // Switch to Maintenance tab only if already inspecting, or keep user on current tab
+  if (trainMode) {
+    const partMeta = PARTS_CATALOG[key];
+    if (partMeta && partMeta.stage > 0) {
+      handleStageAttempt(partMeta.stage);
+    }
+  }
 });
 
 // Try optional Python FastAPI backend if running locally
@@ -104,6 +117,29 @@ function applyPayload(payload) {
   alarmBadge.textContent = st.alarm;
   alarmBadge.className = `badge ${st.alarm}`;
 
+  if (payload.params && payload.params.hopper_level !== undefined) {
+    const h = payload.params.fault === "dry_run" ? 0 : payload.params.hopper_level;
+    viewport.setHopperLevel(h);
+    const hSlider = document.getElementById("hopperSlider");
+    const hVal = document.getElementById("hopperVal");
+    if (hSlider && hVal && autoDrainChk.checked) {
+      hSlider.value = h;
+      hVal.textContent = `${Math.round(h * 100)}%`;
+    }
+    if (hopperHint) {
+      if (h <= 0.02) {
+        hopperHint.textContent = "EMPTY — dry running stator!";
+        hopperHint.style.color = "#ef4444";
+      } else if (h < 0.28) {
+        hopperHint.textContent = "LOW HOPPER (<28%) — pulling vortex air!";
+        hopperHint.style.color = "#f59e0b";
+      } else {
+        hopperHint.textContent = "Hopper fed & primed";
+        hopperHint.style.color = "#10b981";
+      }
+    }
+  }
+
   if (running || st.t > 0) {
     chart.push(st);
   }
@@ -152,7 +188,27 @@ function syncSlidersFromParams(p) {
     matBadge.textContent = p.material_type.toUpperCase();
     viewport.setMaterialType(p.material_type);
   }
+  if (p.hopper_level !== undefined) {
+    viewport.setHopperLevel(p.fault === "dry_run" ? 0 : p.hopper_level);
+  }
+  if (p.hopper_auto_drain !== undefined && autoDrainChk) {
+    autoDrainChk.checked = Boolean(p.hopper_auto_drain);
+  }
 }
+
+autoDrainChk.addEventListener("change", () => {
+  const checked = autoDrainChk.checked;
+  sim.params.hopper_auto_drain = checked;
+  sendCmd({ cmd: "set_params", params: { hopper_auto_drain: checked } });
+});
+
+refillBtn.addEventListener("click", () => {
+  sim.params.hopper_level = 1.0;
+  if (sim.params.fault === "dry_run") sim.params.fault = "none";
+  viewport.setHopperLevel(1.0);
+  syncSlidersFromParams(sim.params);
+  sendCmd({ cmd: "set_params", params: { hopper_level: 1.0, fault: sim.params.fault } });
+});
 
 materialSelect.addEventListener("change", () => {
   const matType = materialSelect.value;
@@ -173,6 +229,9 @@ for (const s of sliderDefs) {
     if (s.param === "actigel_dose") {
       viewport.setActigelDose(val);
       updateActigelHint(val);
+    }
+    if (s.param === "hopper_level") {
+      viewport.setHopperLevel(val);
     }
     sendCmd({ cmd: "set_params", params: { [s.param]: val } });
   });
@@ -243,23 +302,168 @@ document.getElementById("checkMysteryBtn").addEventListener("click", () => {
   }
 });
 
-// Maintenance checklist
+// Interactive Assembly / Disassembly Trainer
 const stepList = document.getElementById("maintenanceList");
-MAINTENANCE_STEPS.forEach((step) => {
-  const btn = document.createElement("button");
-  btn.className = "step-btn";
-  btn.innerHTML = `<strong>${step.title}</strong><small>${step.detail}</small>`;
-  btn.addEventListener("click", () => {
-    viewport.selectPart(step.partKey);
-    showPartInspector(step.partKey);
-    if (Number(explodeSlider.value) < 40) {
-      explodeSlider.value = 65;
-      explodeVal.textContent = "65%";
-      viewport.setExplode(0.65);
+
+function syncAssemblyViewport() {
+  const removed = new Set();
+  for (const stg of ASSEMBLY_STAGES) {
+    if (!installedStages.has(stg.stage)) {
+      stg.parts.forEach((p) => removed.add(p));
     }
+  }
+  viewport.setPartRemovedStates(removed);
+}
+
+function getExpectedStage() {
+  if (trainMode === "reassemble") {
+    for (const s of [1, 2, 3, 4]) {
+      if (!installedStages.has(s)) return s;
+    }
+  } else if (trainMode === "disassemble") {
+    for (const s of [4, 3, 2, 1]) {
+      if (installedStages.has(s)) return s;
+    }
+  }
+  return null;
+}
+
+function renderStageButtons() {
+  stepList.innerHTML = "";
+  const isDisasm = trainMode === "disassemble";
+  const ordered = isDisasm ? [...ASSEMBLY_STAGES].reverse() : ASSEMBLY_STAGES;
+  const nextStage = getExpectedStage();
+
+  asmStageHeader.textContent = isDisasm
+    ? "Disassembly Order (Inlet Hose → Mixer → PCP → Hopper Body):"
+    : "Reassembly Order (Hopper Body → PCP → Mixer → Inlet Hose):";
+
+  ordered.forEach((stg) => {
+    const isInstalled = installedStages.has(stg.stage);
+    const done = isDisasm ? !isInstalled : isInstalled;
+    const isNext = stg.stage === nextStage;
+
+    const btn = document.createElement("button");
+    btn.className = "step-btn";
+    if (done) {
+      btn.style.borderColor = "#10b981";
+      btn.style.opacity = "0.72";
+    } else if (isNext && trainMode) {
+      btn.style.borderColor = "#3b82f6";
+      btn.style.background = "rgba(59, 130, 246, 0.14)";
+    }
+
+    const title = isDisasm ? stg.removeTitle : stg.installTitle;
+    const detail = isDisasm ? stg.removeDetail : stg.installDetail;
+    const tag = trainMode ? (done ? " [DONE]" : isNext ? " [NEXT]" : "") : "";
+    btn.innerHTML = `<strong>${title}${tag}</strong><small>${detail}</small>`;
+    btn.addEventListener("click", () => {
+      if (!trainMode) {
+        viewport.highlightStageParts(stg.parts);
+        showPartInspector(stg.focusPart);
+        if (Number(explodeSlider.value) < 35) {
+          explodeSlider.value = 60;
+          explodeVal.textContent = "60%";
+          viewport.setExplode(0.6);
+        }
+      } else {
+        handleStageAttempt(stg.stage);
+      }
+    });
+    stepList.appendChild(btn);
   });
-  stepList.appendChild(btn);
+}
+
+function handleStageAttempt(stageNum) {
+  const expected = getExpectedStage();
+  if (!expected) return;
+
+  if (stageNum !== expected) {
+    const expCfg = ASSEMBLY_STAGES.find((s) => s.stage === expected);
+    if (trainMode === "reassemble") {
+      asmStatus.textContent = `Out of order! Next step: ${expCfg.installTitle}`;
+    } else {
+      asmStatus.textContent = `Out of order! Next step: ${expCfg.removeTitle}`;
+    }
+    asmStatus.style.color = "#f59e0b";
+    viewport.highlightStageParts(expCfg.parts);
+    return;
+  }
+
+  const doneCfg = ASSEMBLY_STAGES.find((s) => s.stage === stageNum);
+  if (trainMode === "reassemble") {
+    installedStages.add(stageNum);
+  } else {
+    installedStages.delete(stageNum);
+  }
+  syncAssemblyViewport();
+  showPartInspector(doneCfg.focusPart);
+
+  const next = getExpectedStage();
+  if (!next) {
+    asmStatus.textContent =
+      trainMode === "reassemble"
+        ? "Complete! E-Axis reassembled in order (Hopper → PCP → Mixer → Inlet Hose)."
+        : "Complete! E-Axis disassembled safely in reverse order.";
+    asmStatus.style.color = "#10b981";
+    viewport.highlightStageParts([]);
+  } else {
+    const nextCfg = ASSEMBLY_STAGES.find((s) => s.stage === next);
+    asmStatus.textContent = `Good! Next: ${trainMode === "reassemble" ? nextCfg.installTitle : nextCfg.removeTitle}`;
+    asmStatus.style.color = "#93c5fd";
+    viewport.highlightStageParts(nextCfg.parts);
+  }
+  renderStageButtons();
+}
+
+document.getElementById("startReasmBtn").addEventListener("click", () => {
+  running = false;
+  trainMode = "reassemble";
+  installedStages = new Set();
+  syncAssemblyViewport();
+  const nextCfg = ASSEMBLY_STAGES[0];
+  viewport.highlightStageParts(nextCfg.parts);
+  showPartInspector(nextCfg.focusPart);
+  asmStatus.textContent = "Reassembly started! Click Step 1 (or click the Hopper Body in 3D).";
+  asmStatus.style.color = "#fde68a";
+  renderStageButtons();
 });
+
+document.getElementById("startDisasmBtn").addEventListener("click", () => {
+  running = false;
+  trainMode = "disassemble";
+  installedStages = new Set([1, 2, 3, 4]);
+  syncAssemblyViewport();
+  const firstCfg = ASSEMBLY_STAGES[3];
+  viewport.highlightStageParts(firstCfg.parts);
+  showPartInspector(firstCfg.focusPart);
+  asmStatus.textContent = "Disassembly started! Remove the Inlet Material Hose & 316 Tri-Clamp first.";
+  asmStatus.style.color = "#fde68a";
+  renderStageButtons();
+});
+
+document.getElementById("nextStepBtn").addEventListener("click", () => {
+  if (!trainMode) {
+    document.getElementById("startReasmBtn").click();
+    return;
+  }
+  const exp = getExpectedStage();
+  if (exp) handleStageAttempt(exp);
+});
+
+document.getElementById("exitAsmBtn").addEventListener("click", () => {
+  trainMode = null;
+  installedStages = new Set([1, 2, 3, 4]);
+  explodeSlider.value = 0;
+  explodeVal.textContent = "0%";
+  viewport.setExplode(0);
+  viewport.highlightStageParts([]);
+  asmStatus.textContent = "Full machine assembled. Ready to run or inspect.";
+  asmStatus.style.color = "#94a3b8";
+  renderStageButtons();
+});
+
+renderStageButtons();
 
 // Tabs
 document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -316,9 +520,11 @@ plugsBtn.addEventListener("click", () => {
 camResetBtn.addEventListener("click", () => viewport.resetCamera());
 
 explodeSlider.addEventListener("input", () => {
+  trainMode = null;
   const pct = Number(explodeSlider.value);
   explodeVal.textContent = `${pct}%`;
   viewport.setExplode(pct / 100);
+  renderStageButtons();
 });
 
 exportBtn.addEventListener("click", () => {

@@ -42,16 +42,38 @@ function createHelixMesh({
 }
 
 /**
- * Creates a stainless tri-clamp ring visual at an X offset.
+ * Creates a detailed hinged stainless tri-clamp ring with twin wingnut T-bolts.
  */
-function createClampRing(radius, mat) {
+function createClampRing(radius, mat, doubleWingnut = true) {
   const g = new THREE.Group();
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.014, 12, 28), mat);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.015, 12, 28), mat);
   ring.rotation.y = Math.PI / 2;
   g.add(ring);
-  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.045, 0.035), mat);
-  latch.position.set(0, 0, radius + 0.012);
+
+  // Hinge block (back/top)
+  const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.042, 0.032), mat);
+  hinge.position.set(0, 0, -(radius + 0.012));
+  g.add(hinge);
+
+  // Latch lug + swing-bolt + wingnut(s)
+  const latch = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.052, 0.038), mat);
+  latch.position.set(0, 0, radius + 0.014);
   g.add(latch);
+
+  const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.075, 10), mat);
+  bolt.rotation.z = Math.PI / 2;
+  bolt.position.set(0.025, 0, radius + 0.024);
+  g.add(bolt);
+
+  const wing1 = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.038, 0.014), mat);
+  wing1.position.set(0.05, 0.014, radius + 0.024);
+  g.add(wing1);
+
+  if (doubleWingnut) {
+    const wing2 = wing1.clone();
+    wing2.position.set(0.065, -0.012, radius + 0.024);
+    g.add(wing2);
+  }
   return g;
 }
 
@@ -59,7 +81,9 @@ export class EAxisViewport {
   constructor(container, onSelectPart) {
     this.container = container;
     this.onSelectPart = onSelectPart;
-    this.parts = new Map(); // key -> { group, homePos, explodeVec, meshes }
+    this.parts = new Map(); // key -> { group, homePos, explodeVec, meshes, factor }
+    this.partStageTargets = new Map(); // key -> 0 (installed) or 1 (removed/staged)
+    this.assemblyMode = false;
     this.xray = true;
     this.showPlugs = true;
     this.explodeTarget = 0;
@@ -99,7 +123,7 @@ export class EAxisViewport {
     this.scene.background = new THREE.Color(0x0b111b);
 
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 30);
-    this.camera.position.set(0.25, 0.85, 2.25);
+    this.camera.position.set(-0.15, 0.95, 2.65);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(w, h);
@@ -109,7 +133,7 @@ export class EAxisViewport {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.target.set(0.12, 0.0, 0);
+    this.controls.target.set(-0.12, 0.05, 0.08);
 
     // Lighting
     this.scene.add(new THREE.AmbientLight(0xdbeafe, 0.75));
@@ -145,7 +169,8 @@ export class EAxisViewport {
       }
     });
     this.scene.add(group);
-    this.parts.set(key, { group, homePos, explodeVec, meshes });
+    this.parts.set(key, { group, homePos, explodeVec, meshes, currentFactor: 0 });
+    this.partStageTargets.set(key, 0);
   }
 
   _buildMachine() {
@@ -175,7 +200,13 @@ export class EAxisViewport {
         transparent: true,
         opacity: 0.45,
       }),
-      hose: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85, metalness: 0.05 }),
+      hose: new THREE.MeshStandardMaterial({
+        color: 0x111827,
+        roughness: 0.85,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.55,
+      }),
       augerMetal: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.22, metalness: 0.9 }),
       pcpRotorMetal: new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.22, metalness: 0.85 }),
       concrete: new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9, metalness: 0.0 }),
@@ -264,13 +295,42 @@ export class EAxisViewport {
     const hoseBand = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.025, 18), this.mats.steel);
     hoseBand.rotation.z = Math.PI / 2;
     hoseBand.position.set(-0.23, -0.04, 0.24);
-    const clampElbow = createClampRing(0.056, this.mats.steel);
+    const clampElbow = createClampRing(0.056, this.mats.steel, true);
     clampElbow.position.set(0.04, 0, 0.02);
     clampElbow.rotation.y = Math.PI / 2;
-    elbowGroup.add(elbowPipe, hoseMesh, hoseBand, clampElbow);
+    const hoseBand2 = hoseBand.clone();
+    hoseBand2.position.set(-0.84, 0.19, 0.46);
+    hoseBand2.rotation.z = 0.45;
+    elbowGroup.add(elbowPipe, hoseMesh, hoseBand, hoseBand2, clampElbow);
     this._registerPart("hopper_elbow", elbowGroup);
 
-    // 6. Stainless Auger Housing & Hinged Clamps
+    // 5b. Concrete Supply Hopper & Live Level Fill (feeds top of inlet hose)
+    const hopperGroup = new THREE.Group();
+    hopperGroup.position.set(-1.50, 0.37, 0.52);
+    const hopperCone = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.055, 0.28, 24, 1, true),
+      this.mats.housingSteel
+    );
+    hopperCone.position.y = 0.14;
+    const hopperUpper = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.24, 0.30, 24, 1, true),
+      this.mats.housingSteel
+    );
+    hopperUpper.position.y = 0.43;
+    const hopperRim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.012, 10, 28), this.mats.steel);
+    hopperRim.rotation.x = Math.PI / 2;
+    hopperRim.position.y = 0.58;
+
+    this.hopperFillMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9 });
+    const fillGeo = new THREE.CylinderGeometry(0.215, 0.052, 0.48, 22);
+    fillGeo.translate(0, 0.24, 0); // pivot at bottom throat so scaling Y drains downward cleanly
+    this.hopperFillMesh = new THREE.Mesh(fillGeo, this.hopperFillMat);
+    this.hopperFillMesh.position.y = 0.04;
+
+    hopperGroup.add(hopperCone, hopperUpper, hopperRim, this.hopperFillMesh);
+    this._registerPart("hopper_tank", hopperGroup);
+
+    // 6. Stainless Hopper Body (Auger Housing) + Side Welded Collar
     const augerHousingGroup = new THREE.Group();
     augerHousingGroup.position.set(-0.44, 0.15, 0);
     const augerBarrel = new THREE.Mesh(
@@ -278,12 +338,21 @@ export class EAxisViewport {
       this.mats.housingSteel
     );
     augerBarrel.rotation.z = Math.PI / 2;
-    const clampL = createClampRing(0.125, this.mats.steel);
-    clampL.position.x = -0.21;
-    const clampR = createClampRing(0.125, this.mats.steel);
-    clampR.position.x = 0.21;
-    augerHousingGroup.add(augerBarrel, clampL, clampR);
+    const sidePort = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.062, 0.055, 20), this.mats.steel);
+    sidePort.rotation.x = Math.PI / 2;
+    sidePort.position.set(-0.14, 0, 0.11);
+    augerHousingGroup.add(augerBarrel, sidePort);
     this._registerPart("auger_housing", augerHousingGroup);
+
+    // 6b. Hopper Hinged Clamps (Left open-hinge clamp & Right clamp collar)
+    const hopperClampsGroup = new THREE.Group();
+    hopperClampsGroup.position.set(-0.44, 0.15, 0);
+    const hClampL = createClampRing(0.126, this.mats.steel, true);
+    hClampL.position.x = -0.21;
+    const hClampR = createClampRing(0.126, this.mats.steel, true);
+    hClampR.position.x = 0.21;
+    hopperClampsGroup.add(hClampL, hClampR);
+    this._registerPart("hopper_clamps", hopperClampsGroup);
 
     // 7. Internal Cardan Shaft + U-Hook Interlocking with Hopper/PCP
     const augerGroup = new THREE.Group();
@@ -306,7 +375,7 @@ export class EAxisViewport {
     augerGroup.add(this.augerSpin);
     this._registerPart("auger", augerGroup);
 
-    // 8. Blue PCP Stator Cartridge + Guide Rod
+    // 8. Blue PCP Stator Cartridge
     const statorGroup = new THREE.Group();
     statorGroup.position.set(0.02, 0.15, 0);
     const blueCyl = new THREE.Mesh(
@@ -314,13 +383,32 @@ export class EAxisViewport {
       this.mats.blueStator
     );
     blueCyl.rotation.z = Math.PI / 2;
-    const statorClampR = createClampRing(0.125, this.mats.steel);
-    statorClampR.position.x = 0.23;
-    const tieRod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.46, 12), this.mats.steel);
-    tieRod.rotation.z = Math.PI / 2;
-    tieRod.position.set(0, -0.135, 0.05);
-    statorGroup.add(blueCyl, statorClampR, tieRod);
+    statorGroup.add(blueCyl);
     this._registerPart("pcp_stator", statorGroup);
+
+    // 8b. PCP Flange Clamps, Latches & Dual Tie Rods (matches photo flanges + tie rods)
+    const pcpClampsGroup = new THREE.Group();
+    pcpClampsGroup.position.set(0.02, 0.15, 0);
+    const flangeL = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.27, 0.27), this.mats.steel);
+    flangeL.position.x = -0.23;
+    const flangeR = flangeL.clone();
+    flangeR.position.x = 0.23;
+    const pcpClampL = createClampRing(0.128, this.mats.steel, false);
+    pcpClampL.position.x = -0.25;
+    const pcpClampR = createClampRing(0.128, this.mats.steel, false);
+    pcpClampR.position.x = 0.25;
+    const tieRodFront = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 12), this.mats.steel);
+    tieRodFront.rotation.z = Math.PI / 2;
+    tieRodFront.position.set(0, -0.115, 0.115);
+    const tieRodBack = tieRodFront.clone();
+    tieRodBack.position.set(0, 0.115, -0.115);
+    const nutFL = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.025, 6), this.mats.augerMetal);
+    nutFL.rotation.z = Math.PI / 2;
+    nutFL.position.set(-0.26, -0.115, 0.115);
+    const nutFR = nutFL.clone();
+    nutFR.position.set(0.26, -0.115, 0.115);
+    pcpClampsGroup.add(flangeL, flangeR, pcpClampL, pcpClampR, tieRodFront, tieRodBack, nutFL, nutFR);
+    this._registerPart("pcp_clamps", pcpClampsGroup);
 
     // 9. Wavy Helical PCP Rotor + Pin Tang (Interlocks with U-Hook)
     const pcpRotorGroup = new THREE.Group();
@@ -359,10 +447,12 @@ export class EAxisViewport {
     const teeCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.12, 22), this.mats.steel);
     teeCollar.rotation.z = Math.PI / 2;
     teeCollar.position.set(0.04, -0.18, 0);
-    manifoldGroup.add(dropPipe, teeCollar);
+    const manifoldClamp = createClampRing(0.09, this.mats.steel, true);
+    manifoldClamp.position.set(-0.08, 0.15, 0);
+    manifoldGroup.add(dropPipe, teeCollar, manifoldClamp);
     this._registerPart("manifold", manifoldGroup);
 
-    // 11. Concrete Mixer Barrel & End Latch (Lower Right)
+    // 11. Concrete Mixer Barrel & White Double-Arm End Latch (Lower Right)
     const mixerBarrelGroup = new THREE.Group();
     mixerBarrelGroup.position.set(0.68, -0.18, 0);
     const mixerTube = new THREE.Mesh(
@@ -376,9 +466,13 @@ export class EAxisViewport {
     const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.028, 0.09, 20), this.mats.motor);
     nozzle.rotation.z = Math.PI / 2;
     nozzle.position.x = 0.4;
-    const endLatch = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.04), this.mats.augerMetal);
-    endLatch.position.set(0.26, 0.03, 0.09);
-    mixerBarrelGroup.add(mixerTube, endCap, nozzle, endLatch);
+    const latchArm = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.025), this.mats.augerMetal);
+    latchArm.position.set(0.24, 0.03, 0.1);
+    latchArm.rotation.z = -0.35;
+    const latchBar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 12), this.mats.motor);
+    latchBar.rotation.z = Math.PI / 2 - 0.15;
+    latchBar.position.set(0.11, 0.1, 0.09);
+    mixerBarrelGroup.add(mixerTube, endCap, nozzle, latchArm, latchBar);
     this._registerPart("mixer_barrel", mixerBarrelGroup);
 
     // 12. Internal Mixer Auger / Paddles
@@ -440,9 +534,10 @@ export class EAxisViewport {
       this.actigelDrops.push({ mesh: m, phase: i / 6 });
     }
 
-    // Internal Material Flow-Mimicking Plugs (Inlet Hose -> Auger/U-Hook -> PCP -> Manifold -> Mixer)
+    // Internal Material Flow-Mimicking Plugs (Hopper Cone -> Inlet Hose -> U-Hook -> PCP -> Manifold -> Mixer)
     this.flowPath = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-1.46, 0.36, 0.50),  // Upper inlet material hose
+      new THREE.Vector3(-1.50, 0.48, 0.52),  // Hopper cone throat
+      new THREE.Vector3(-1.34, 0.20, 0.46),  // Upper inlet material hose
       new THREE.Vector3(-1.08, 0.08, 0.35),  // Lower inlet hose bend
       new THREE.Vector3(-0.62, 0.15, 0.04),  // 90 deg elbow entry
       new THREE.Vector3(-0.38, 0.15, 0.0),   // Hopper / U-hook chamber
@@ -453,6 +548,18 @@ export class EAxisViewport {
       new THREE.Vector3(0.95, -0.18, 0.0),   // Mixer barrel
       new THREE.Vector3(1.08, -0.18, 0.0),   // Nozzle exit
     ]);
+    // Translucent inner continuous mortar core inside inlet hose & pipes
+    this.flowCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.32,
+      roughness: 0.85,
+    });
+    this.flowCoreMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(this.flowPath, 72, 0.036, 12, false),
+      this.flowCoreMat
+    );
+    this.scene.add(this.flowCoreMesh);
     const plugGeo = new THREE.SphereGeometry(0.032, 12, 12);
     plugGeo.scale(1.35, 0.88, 0.88);
     const rockGeo = new THREE.DodecahedronGeometry(0.017, 0);
@@ -500,6 +607,8 @@ export class EAxisViewport {
     this.xray = enabled;
     const targets = [
       ["frame", enabled ? 0.25 : 0.95],
+      ["hopper_tank", enabled ? 0.38 : 0.95],
+      ["hopper_elbow", enabled ? 0.55 : 0.98],
       ["auger_housing", enabled ? 0.38 : 0.96],
       ["pcp_stator", enabled ? 0.42 : 0.96],
       ["mixer_barrel", enabled ? 0.38 : 0.96],
@@ -515,6 +624,10 @@ export class EAxisViewport {
     }
   }
 
+  setHopperLevel(level) {
+    this.hopperLevel = level;
+  }
+
   setShowPlugs(enabled) {
     this.showPlugs = enabled;
   }
@@ -528,7 +641,35 @@ export class EAxisViewport {
   }
 
   setExplode(fraction) {
+    this.assemblyMode = false;
     this.explodeTarget = Math.max(0, Math.min(1, fraction));
+  }
+
+  /**
+   * Sets per-part staged offsets (0 = installed on machine, 1 = removed/staged for training).
+   */
+  setPartRemovedStates(removedKeysSet) {
+    this.assemblyMode = true;
+    this.parts.forEach((_, key) => {
+      this.partStageTargets.set(key, removedKeysSet.has(key) ? 1 : 0);
+    });
+  }
+
+  highlightStageParts(keys) {
+    const keySet = new Set(keys);
+    this.parts.forEach((entry, k) => {
+      const isHit = keySet.has(k);
+      entry.meshes.forEach((m) => {
+        if (m.material && m.material.emissive) {
+          if (!m.userData.uniqueMat) {
+            m.material = m.material.clone();
+            m.userData.uniqueMat = true;
+          }
+          m.material.emissive.setHex(isHit ? 0x2563eb : 0x000000);
+          m.material.emissiveIntensity = isHit ? 0.6 : 0;
+        }
+      });
+    });
   }
 
   selectPart(key) {
@@ -554,8 +695,8 @@ export class EAxisViewport {
   }
 
   resetCamera() {
-    this.camera.position.set(0.25, 0.85, 2.25);
-    this.controls.target.set(0.12, 0.0, 0);
+    this.camera.position.set(-0.15, 0.95, 2.65);
+    this.controls.target.set(-0.12, 0.05, 0.08);
     this.controls.update();
   }
 
@@ -597,13 +738,18 @@ export class EAxisViewport {
   _animate() {
     requestAnimationFrame(() => this._animate());
 
-    // Smooth exploded-view interpolation
+    // Smooth exploded-view OR per-part assembly/disassembly interpolation
     this.explodeCurrent += (this.explodeTarget - this.explodeCurrent) * 0.14;
-    this.parts.forEach((entry) => {
+    let maxFactor = this.explodeCurrent;
+    this.parts.forEach((entry, key) => {
+      const target = this.assemblyMode ? (this.partStageTargets.get(key) ?? 0) : this.explodeTarget;
+      entry.currentFactor += (target - entry.currentFactor) * 0.14;
+      if (entry.currentFactor > maxFactor) maxFactor = entry.currentFactor;
       entry.group.position
         .copy(entry.homePos)
-        .addScaledVector(entry.explodeVec, this.explodeCurrent);
+        .addScaledVector(entry.explodeVec, entry.currentFactor);
     });
+    this._activeExplodeMax = maxFactor;
 
     const st = this.simState;
     // Rotate drive & internal components
@@ -657,9 +803,11 @@ export class EAxisViewport {
       }
     });
 
+    const expMax = this._activeExplodeMax ?? this.explodeCurrent;
+
     // Progressive Mixer Plugging Core inside mixer barrel
     const plugLvl = st.mixer_plug_level || 0;
-    if (plugLvl > 0.06 && this.explodeCurrent < 0.35) {
+    if (plugLvl > 0.06 && expMax < 0.35) {
       this.mixerPlugCore.visible = true;
       const radialScale = 0.35 + 0.72 * plugLvl;
       this.mixerPlugCore.scale.set(0.55 + 0.45 * plugLvl, radialScale, radialScale);
@@ -679,6 +827,33 @@ export class EAxisViewport {
     };
     const [br, bg, bb] = baseColors[this.materialType] || baseColors.standard;
 
+    // Live Hopper Fill Level Visuals (drains down into cone; turns amber when starving <28%)
+    const hLvl = Math.max(0, Math.min(1, this.hopperLevel ?? 0.85));
+    if (this.hopperFillMesh) {
+      if (hLvl <= 0.02) {
+        this.hopperFillMesh.visible = false;
+      } else {
+        this.hopperFillMesh.visible = true;
+        const radScale = 0.45 + 0.55 * Math.min(1, hLvl / 0.35);
+        this.hopperFillMesh.scale.set(radScale, hLvl, radScale);
+        if (hLvl < 0.28) {
+          this.hopperFillMat.color.setRGB(0.88, 0.65, 0.28); // low-level warning tint
+        } else {
+          this.hopperFillMat.color.setRGB(br, bg, bb);
+        }
+      }
+    }
+
+    // Internal Continuous Flow Core Ribbon
+    if (this.flowCoreMesh) {
+      const coreVis = this.showPlugs && expMax < 0.35 && hLvl > 0.02 && st.air_bubble_factor > 0.08;
+      this.flowCoreMesh.visible = coreVis;
+      if (coreVis) {
+        this.flowCoreMat.opacity = 0.1 + 0.26 * Math.min(1, hLvl / 0.35) * st.air_bubble_factor;
+        this.flowCoreMat.color.setRGB(br, bg, bb);
+      }
+    }
+
     // Internal Material Flow-Mimicking Plugs
     const flowNorm = Math.min(1.5, st.flow_lpm / 5.5);
     const isClogged = (pBar >= 24 && flowNorm < 0.2) || plugLvl > 0.65;
@@ -687,7 +862,7 @@ export class EAxisViewport {
 
     this.flowPlugs.forEach((p, idx) => {
       const rock = this.rockChunks[idx];
-      if (!this.showPlugs || !hasMaterial || (flowNorm <= 0.02 && !isClogged) || this.explodeCurrent > 0.35) {
+      if (!this.showPlugs || !hasMaterial || (flowNorm <= 0.02 && !isClogged) || expMax > 0.35) {
         p.mesh.visible = false;
         if (rock) rock.mesh.visible = false;
         return;

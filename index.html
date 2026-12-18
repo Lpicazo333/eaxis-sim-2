@@ -87,7 +87,7 @@
       <div class="tabs">
         <button class="tab-btn active" data-tab="tabPhysics">Physics</button>
         <button class="tab-btn" data-tab="tabFaults">Faults</button>
-        <button class="tab-btn" data-tab="tabMaint">Teardown</button>
+        <button class="tab-btn" data-tab="tabMaint">Assembly</button>
       </div>
 
       <div id="tabPhysics" class="tab-body">
@@ -133,6 +133,13 @@
         <div class="control-group">
           <div class="control-label"><span>Hopper Fill Level</span><span id="hopperVal">85%</span></div>
           <input id="hopperSlider" type="range" min="0" max="1" step="0.01" value="0.85" />
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+            <label style="font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="autoDrainChk" type="checkbox" /> Drain live as pumped
+            </label>
+            <button id="refillBtn" style="margin-left:auto;padding:4px 8px;font-size:11px;">Refill 100%</button>
+          </div>
+          <div id="hopperHint" style="font-size:11px;color:var(--muted);margin-top:3px;">Hopper fed &amp; primed</div>
         </div>
 
         <div class="card">
@@ -156,12 +163,25 @@
 
       <div id="tabMaint" class="tab-body hidden">
         <div class="card">
-          <h3 id="partTitle">Select a part or teardown step</h3>
-          <p id="partRole">Click any sub-assembly in 3D or a step below to highlight it and adjust exploded view.</p>
+          <h3 style="margin-bottom:6px;">Interactive Assembly &amp; Disassembly Trainer</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+            <button id="startDisasmBtn">Disassemble (4→1)</button>
+            <button id="startReasmBtn" class="primary">Reassemble (1→4)</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button id="nextStepBtn">Auto Next Step</button>
+            <button id="exitAsmBtn">Full Assembled</button>
+          </div>
+          <p id="asmStatus" style="margin-top:8px;color:#fde68a;"></p>
+        </div>
+
+        <div class="card">
+          <h3 id="partTitle">Part Inspector</h3>
+          <p id="partRole">Click any 3D part or clamp to inspect it—or click a staged part in 3D during training to install/remove it.</p>
           <p id="partCheck" style="margin-top:6px;color:#93c5fd;"></p>
         </div>
 
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Teardown &amp; Inspection Sequence:</div>
+        <div id="asmStageHeader" style="font-size:12px;color:var(--muted);margin-bottom:8px;">Assembly Sequence (Hopper → PCP → Mixer → Inlet Hose):</div>
         <div id="maintenanceList"></div>
       </div>
     </aside>
