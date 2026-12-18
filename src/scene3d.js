@@ -61,20 +61,25 @@ export class EAxisViewport {
     this.onSelectPart = onSelectPart;
     this.parts = new Map(); // key -> { group, homePos, explodeVec, meshes }
     this.xray = true;
+    this.showPlugs = true;
     this.explodeTarget = 0;
     this.explodeCurrent = 0;
     this.selectedKey = null;
     this.extrudeDrops = [];
+    this.flowPlugs = [];
+    this.actigelDrops = [];
     this.simState = {
       motor_angle: 0,
       pcp_angle: 0,
       auger_angle: 0,
       mixer_angle: 0,
       flow_lpm: 0,
+      pressure_bar: 0,
       stator_temp_c: 28,
       air_bubble_factor: 1,
       alarm: "NORMAL",
     };
+    this.actigelDose = 0.5;
 
     this._initScene();
     this._buildMachine();
@@ -170,6 +175,10 @@ export class EAxisViewport {
       augerMetal: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.22, metalness: 0.9 }),
       pcpRotorMetal: new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.22, metalness: 0.85 }),
       concrete: new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9, metalness: 0.0 }),
+      brass: new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.8 }),
+      actigelTube: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, transparent: true, opacity: 0.85 }),
+      actigelFluid: new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x0891b2, emissiveIntensity: 0.6 }),
+      sensorLed: new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 0.9 }),
     };
 
     // 1. Protective White Frame + Back Linear Guide Rail
@@ -232,24 +241,29 @@ export class EAxisViewport {
     bearingGroup.add(sealCyl, ped1, ped2, lockSlider, redHandle, this.driveShaft);
     this._registerPart("bearing_block", bearingGroup);
 
-    // 5. Hopper Inlet Elbow & Flexible Hose (Upper Left)
+    // 5. Inlet Material Hose & 90° Tri-Clamp Elbow (Upper Left)
     const elbowGroup = new THREE.Group();
     elbowGroup.position.set(-0.62, 0.15, 0.04);
     const elbowCurve = new THREE.QuadraticBezierCurve3(
       new THREE.Vector3(0.06, 0, -0.04),
-      new THREE.Vector3(-0.02, 0, 0.14),
-      new THREE.Vector3(-0.22, -0.06, 0.24)
+      new THREE.Vector3(-0.02, 0, 0.16),
+      new THREE.Vector3(-0.22, -0.04, 0.24)
     );
     const elbowPipe = new THREE.Mesh(new THREE.TubeGeometry(elbowCurve, 24, 0.046, 16, false), this.mats.steel);
-    const hoseCurve = new THREE.LineCurve3(
-      new THREE.Vector3(-0.22, -0.06, 0.24),
-      new THREE.Vector3(-0.48, -0.16, 0.34)
-    );
-    const hoseMesh = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 12, 0.049, 16, false), this.mats.hose);
+    const hoseCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.22, -0.04, 0.24),
+      new THREE.Vector3(-0.46, -0.08, 0.31),
+      new THREE.Vector3(-0.72, -0.02, 0.42),
+      new THREE.Vector3(-0.88, 0.22, 0.48),
+    ]);
+    const hoseMesh = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 28, 0.05, 16, false), this.mats.hose);
+    const hoseBand = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.025, 18), this.mats.steel);
+    hoseBand.rotation.z = Math.PI / 2;
+    hoseBand.position.set(-0.23, -0.04, 0.24);
     const clampElbow = createClampRing(0.056, this.mats.steel);
     clampElbow.position.set(0.04, 0, 0.02);
     clampElbow.rotation.y = Math.PI / 2;
-    elbowGroup.add(elbowPipe, hoseMesh, clampElbow);
+    elbowGroup.add(elbowPipe, hoseMesh, hoseBand, clampElbow);
     this._registerPart("hopper_elbow", elbowGroup);
 
     // 6. Stainless Auger Housing & Hinged Clamps
@@ -376,6 +390,75 @@ export class EAxisViewport {
     mixerAugerGroup.add(this.mixerSpin);
     this._registerPart("mixer_auger", mixerAugerGroup);
 
+    // 13. Mixer Top Pressure Sensor (on elbow entering mixer)
+    const sensorGroup = new THREE.Group();
+    sensorGroup.position.set(0.45, 0.13, 0.02);
+    sensorGroup.rotation.z = -0.58;
+    const hexBase = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.03, 6), this.mats.brass);
+    const sensorBody = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.085, 18), this.mats.steel);
+    sensorBody.position.y = 0.055;
+    const sensorLedRing = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.014, 18), this.mats.sensorLed);
+    sensorLedRing.position.y = 0.082;
+    const sensorCap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.024, 0.03, 16), this.mats.motor);
+    sensorCap.position.y = 0.11;
+    sensorGroup.add(hexBase, sensorBody, sensorLedRing, sensorCap);
+    this._registerPart("pressure_sensor", sensorGroup);
+
+    // 14. Acti-Gel Admixture Port & Dosing Line (right next to pressure sensor)
+    const actigelGroup = new THREE.Group();
+    actigelGroup.position.set(0.49, 0.03, 0.045);
+    const injectorHex = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.045, 6), this.mats.steel);
+    injectorHex.rotation.z = -0.52;
+    const pushCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 14), this.mats.redCollar);
+    pushCollar.position.set(0.015, 0.026, 0);
+    pushCollar.rotation.z = -0.52;
+    const doseTubeCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.018, 0.03, 0),
+      new THREE.Vector3(0.06, 0.05, 0.04),
+      new THREE.Vector3(0.11, -0.06, 0.08),
+      new THREE.Vector3(0.06, -0.26, 0.12),
+      new THREE.Vector3(-0.18, -0.40, 0.16),
+    ]);
+    this.actigelTubeCurve = doseTubeCurve;
+    const doseTubeMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(doseTubeCurve, 28, 0.008, 10, false),
+      this.mats.actigelTube
+    );
+    actigelGroup.add(injectorHex, pushCollar, doseTubeMesh);
+    this._registerPart("actigel_port", actigelGroup);
+
+    // Animated Acti-Gel droplets moving down the dosing tube into the mixer
+    const actiGeo = new THREE.SphereGeometry(0.011, 10, 10);
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(actiGeo, this.mats.actigelFluid);
+      m.visible = false;
+      actigelGroup.add(m);
+      this.actigelDrops.push({ mesh: m, phase: i / 6 });
+    }
+
+    // Internal Material Flow-Mimicking Plugs (Inlet Hose -> Auger/U-Hook -> PCP -> Manifold -> Mixer)
+    this.flowPath = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-1.46, 0.36, 0.50),  // Upper inlet material hose
+      new THREE.Vector3(-1.08, 0.08, 0.35),  // Lower inlet hose bend
+      new THREE.Vector3(-0.62, 0.15, 0.04),  // 90 deg elbow entry
+      new THREE.Vector3(-0.38, 0.15, 0.0),   // Hopper / U-hook chamber
+      new THREE.Vector3(0.02, 0.15, 0.0),    // Blue PCP rotor-stator center
+      new THREE.Vector3(0.32, 0.15, 0.0),    // PCP discharge
+      new THREE.Vector3(0.42, 0.0, 0.0),     // Elbow drop (under pressure sensor & Acti-Gel)
+      new THREE.Vector3(0.48, -0.18, 0.0),   // Mixer entry
+      new THREE.Vector3(0.95, -0.18, 0.0),   // Mixer barrel
+      new THREE.Vector3(1.08, -0.18, 0.0),   // Nozzle exit
+    ]);
+    const plugGeo = new THREE.SphereGeometry(0.032, 12, 12);
+    plugGeo.scale(1.35, 0.88, 0.88);
+    for (let i = 0; i < 26; i++) {
+      const plugMat = this.mats.concrete.clone();
+      const m = new THREE.Mesh(plugGeo, plugMat);
+      m.visible = false;
+      this.scene.add(m);
+      this.flowPlugs.push({ mesh: m, phase: i / 26 });
+    }
+
     // Extruded Concrete Bead Stream (right of nozzle)
     const beadGeo = new THREE.SphereGeometry(0.026, 12, 12);
     for (let i = 0; i < 18; i++) {
@@ -403,6 +486,14 @@ export class EAxisViewport {
         }
       });
     }
+  }
+
+  setShowPlugs(enabled) {
+    this.showPlugs = enabled;
+  }
+
+  setActigelDose(dose) {
+    this.actigelDose = dose;
   }
 
   setExplode(fraction) {
@@ -507,8 +598,70 @@ export class EAxisViewport {
       }
     }
 
-    // Extruded concrete flow particles exiting nozzle
+    // Pressure sensor LED status color
+    const pBar = st.pressure_bar || 0;
+    if (pBar >= 26) {
+      this.mats.sensorLed.color.setHex(0xef4444);
+      this.mats.sensorLed.emissive.setHex(0xef4444);
+    } else if (pBar >= 16) {
+      this.mats.sensorLed.color.setHex(0xf59e0b);
+      this.mats.sensorLed.emissive.setHex(0xf59e0b);
+    } else {
+      this.mats.sensorLed.color.setHex(0x10b981);
+      this.mats.sensorLed.emissive.setHex(0x10b981);
+    }
+
+    // Acti-Gel dosing pulses traveling up the injection tube into the mixer
+    const doseSpeed = this.actigelDose > 0.02 && st.flow_lpm > 0.1 ? 0.012 * (0.4 + this.actigelDose) : 0;
+    this.actigelDrops.forEach((d) => {
+      if (doseSpeed > 0 && this.showPlugs) {
+        // Move from supply end (u=1) into mixer check-valve (u=0)
+        d.phase = (d.phase - doseSpeed + 1.0) % 1.0;
+        d.mesh.visible = true;
+        d.mesh.position.copy(this.actigelTubeCurve.getPoint(d.phase));
+      } else {
+        d.mesh.visible = false;
+      }
+    });
+
+    // Internal Material Flow-Mimicking Plugs
     const flowNorm = Math.min(1.5, st.flow_lpm / 5.5);
+    const isClogged = pBar >= 24 && flowNorm < 0.2;
+    const hasMaterial = st.air_bubble_factor > 0.08;
+    const plugStep = isClogged ? 0.0005 : 0.0045 * flowNorm;
+
+    this.flowPlugs.forEach((p, idx) => {
+      if (!this.showPlugs || !hasMaterial || (flowNorm <= 0.02 && !isClogged) || this.explodeCurrent > 0.35) {
+        p.mesh.visible = false;
+        return;
+      }
+      if (plugStep > 0) {
+        p.phase = (p.phase + plugStep) % 1.0;
+      }
+      const u = p.phase;
+      const showBubble = st.air_bubble_factor < 0.55 && idx % 3 === 0;
+      p.mesh.visible = !showBubble;
+
+      const pt = this.flowPath.getPoint(u);
+      // Add subtle helical progression inside PCP stator (u in 0.36..0.56)
+      if (u > 0.36 && u < 0.56) {
+        const spiral = u * 26.0 + st.pcp_angle;
+        pt.y += Math.cos(spiral) * 0.022;
+        pt.z += Math.sin(spiral) * 0.022;
+      }
+      p.mesh.position.copy(pt);
+
+      // Color: clog backup turns amber/red downstream; Acti-Gel enriches cohesion tint after u=0.65
+      if (isClogged && u > 0.58) {
+        p.mesh.material.color.setHex(0xef4444);
+      } else if (u > 0.65 && this.actigelDose > 0.1) {
+        p.mesh.material.color.setRGB(0.55 - 0.1 * this.actigelDose, 0.62 + 0.05 * this.actigelDose, 0.68 + 0.1 * this.actigelDose);
+      } else {
+        p.mesh.material.color.setHex(0x9ca3af);
+      }
+    });
+
+    // Extruded concrete flow particles exiting nozzle
     const nozzleX = 1.12 + this.explodeCurrent * 0.45;
     const nozzleY = -0.18 - this.explodeCurrent * 0.25;
     this.extrudeDrops.forEach((d, idx) => {

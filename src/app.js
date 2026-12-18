@@ -21,6 +21,7 @@ const stepBtn = document.getElementById("stepBtn");
 const resetBtn = document.getElementById("resetBtn");
 const speedSelect = document.getElementById("speedSelect");
 const xrayBtn = document.getElementById("xrayBtn");
+const plugsBtn = document.getElementById("plugsBtn");
 const camResetBtn = document.getElementById("camResetBtn");
 const explodeSlider = document.getElementById("explodeSlider");
 const explodeVal = document.getElementById("explodeVal");
@@ -107,6 +108,7 @@ const sliderDefs = [
   { id: "mixerRpmSlider", param: "mixer_rpm", out: "mixerRpmVal", fmt: (v) => `${v} RPM` },
   { id: "gearSlider", param: "gear_ratio", out: "gearVal", fmt: (v) => `${Number(v).toFixed(1)} : 1` },
   { id: "viscSlider", param: "viscosity_pas", out: "viscVal", fmt: (v) => `${v} Pa·s` },
+  { id: "actigelSlider", param: "actigel_dose", out: "actigelVal", fmt: (v) => `${Math.round(v * 100)}%` },
   { id: "nozzleSlider", param: "nozzle_restriction", out: "nozzleVal", fmt: (v) => `${Math.round(v * 100)}%` },
   { id: "wearSlider", param: "stator_wear", out: "wearVal", fmt: (v) => `${Math.round(v * 100)}%` },
   { id: "hopperSlider", param: "hopper_level", out: "hopperVal", fmt: (v) => `${Math.round(v * 100)}%` },
@@ -120,6 +122,9 @@ function syncSlidersFromParams(p) {
     el.value = p[s.param];
     out.textContent = s.fmt(p[s.param]);
   }
+  if (p.actigel_dose !== undefined) {
+    viewport.setActigelDose(p.actigel_dose);
+  }
 }
 
 for (const s of sliderDefs) {
@@ -129,6 +134,9 @@ for (const s of sliderDefs) {
     const val = Number(el.value);
     out.textContent = s.fmt(val);
     sim.params[s.param] = val;
+    if (s.param === "actigel_dose") {
+      viewport.setActigelDose(val);
+    }
     sendCmd({ cmd: "set_params", params: { [s.param]: val } });
   });
 }
@@ -260,6 +268,12 @@ xrayBtn.addEventListener("click", () => {
   const next = !viewport.xray;
   viewport.setXray(next);
   xrayBtn.classList.toggle("active", next);
+});
+
+plugsBtn.addEventListener("click", () => {
+  const next = !viewport.showPlugs;
+  viewport.setShowPlugs(next);
+  plugsBtn.classList.toggle("active", next);
 });
 
 camResetBtn.addEventListener("click", () => viewport.resetCamera());

@@ -29,10 +29,10 @@ export const PARTS_CATALOG = {
     explode: [0.05, -0.38, 0.2],
   },
   hopper_elbow: {
-    name: "Hopper Feed Hose & 90° Inlet Elbow",
-    role: "Connects concrete hopper discharge into the stainless auger inlet chamber.",
-    check: "Release tri-clamp, flush elbow free of cured mortar, inspect silicone gasket.",
-    explode: [-0.55, 0.35, 0.45],
+    name: "Inlet Material Hose & 90° Stainless Elbow",
+    role: "Delivers wet concrete mortar from the hopper into the stainless inlet chamber and U-hook drive zone.",
+    check: "Release tri-clamp, flush hose and elbow free of cured mortar, inspect silicone gasket and hose clamp.",
+    explode: [-0.55, 0.35, 0.48],
   },
   auger_housing: {
     name: "Stainless Auger Barrel & Tri-Clamps",
@@ -72,9 +72,21 @@ export const PARTS_CATALOG = {
   },
   mixer_auger: {
     name: "Internal Mixer Paddles / Extrusion Auger",
-    role: "Agitates and extrudes concrete smoothly through the exit nozzle.",
+    role: "Agitates concrete + Acti-Gel at 350–400 RPM and extrudes through the exit nozzle.",
     check: "Inspect paddle clearance and shaft seal on the discharge end.",
     explode: [0.82, -0.25, 0.2],
+  },
+  pressure_sensor: {
+    name: "Mixer Top Pressure Transducer",
+    role: "Monitors live concrete pressure on top of the mixer barrel to detect nozzle clogs or air pockets.",
+    check: "Keep diaphragm face clean of hardened mortar; verify 4–20 mA / EtherCAT signal zero at idle.",
+    explode: [0.45, 0.28, 0.15],
+  },
+  actigel_port: {
+    name: "Acti-Gel Admixture Injection Port & Line",
+    role: "Introduces Acti-Gel directly into the top of the mixer right next to the pressure sensor to tune yield stress & buildability.",
+    check: "Verify check-valve opens cleanly and dosing line is free of dried gel buildup.",
+    explode: [0.58, 0.34, -0.1],
   },
 };
 

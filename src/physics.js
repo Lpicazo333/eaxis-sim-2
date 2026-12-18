@@ -83,6 +83,7 @@ export class LocalPCPSim {
       mixer_rpm: 375,
       gear_ratio: 4.0,
       viscosity_pas: 35,
+      actigel_dose: 0.5,
       nozzle_restriction: 0.25,
       stator_wear: 0.05,
       hopper_level: 0.85,
@@ -165,7 +166,8 @@ export class LocalPCPSim {
     }
 
     const restrictionGain = 1.0 + 18.0 * Math.pow(restriction, 3.2);
-    const viscosityFactor = Math.max(0.2, p.viscosity_pas / 35.0);
+    const actigelFactor = 0.85 + 0.35 * (p.actigel_dose ?? 0.5);
+    const viscosityFactor = Math.max(0.2, (p.viscosity_pas / 35.0) * actigelFactor);
     const targetPressure = 0.22 * idealFlow * feedFactor * airFactor * viscosityFactor * restrictionGain;
 
     const slipCoeff = (0.04 + 0.85 * Math.pow(wear, 1.6)) / Math.max(0.3, viscosityFactor);
