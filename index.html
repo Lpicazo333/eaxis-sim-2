@@ -64,8 +64,9 @@
 
         <div class="explode-bar">
           <span>Exploded View</span>
-          <input id="explodeSlider" type="range" min="0" max="100" value="0" style="width:140px;" />
+          <input id="explodeSlider" type="range" min="0" max="100" value="0" style="width:120px;" />
           <span id="explodeVal">0%</span>
+          <button id="assembleHudBtn" style="padding:4px 8px;font-size:11px;">Assemble All</button>
         </div>
       </div>
 
@@ -163,15 +164,16 @@
 
       <div id="tabMaint" class="tab-body hidden">
         <div class="card">
-          <h3 style="margin-bottom:6px;">Interactive Assembly &amp; Disassembly Trainer</h3>
+          <h3 style="margin-bottom:6px;">Assembly &amp; Disassembly Trainer</h3>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
-            <button id="startDisasmBtn">Disassemble (4→1)</button>
-            <button id="startReasmBtn" class="primary">Reassemble (1→4)</button>
+            <button id="startDisasmBtn">Guided Disassemble</button>
+            <button id="startReasmBtn" class="primary">Guided Reassemble</button>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button id="nextStepBtn">Auto Next Step</button>
-            <button id="exitAsmBtn">Full Assembled</button>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+            <button id="selfQuizBtn" style="border-color:#f59e0b;">Put Together Myself</button>
+            <button id="exitAsmBtn">Assemble All Back</button>
           </div>
+          <button id="nextStepBtn" style="width:100%;">Do Next Step For Me</button>
           <p id="asmStatus" style="margin-top:8px;color:#fde68a;"></p>
         </div>
 

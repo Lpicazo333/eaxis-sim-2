@@ -37,8 +37,9 @@ const hopperHint = document.getElementById("hopperHint");
 const asmStatus = document.getElementById("asmStatus");
 const asmStageHeader = document.getElementById("asmStageHeader");
 
-let trainMode = null; // null | "disassemble" | "reassemble"
+let trainMode = null; // null | "disassemble" | "reassemble" | "self_reassemble"
 let installedStages = new Set([1, 2, 3, 4]);
+let selfMistakes = 0;
 
 const partTitle = document.getElementById("partTitle");
 const partRole = document.getElementById("partRole");
@@ -316,7 +317,7 @@ function syncAssemblyViewport() {
 }
 
 function getExpectedStage() {
-  if (trainMode === "reassemble") {
+  if (trainMode === "reassemble" || trainMode === "self_reassemble") {
     for (const s of [1, 2, 3, 4]) {
       if (!installedStages.has(s)) return s;
     }
@@ -331,17 +332,20 @@ function getExpectedStage() {
 function renderStageButtons() {
   stepList.innerHTML = "";
   const isDisasm = trainMode === "disassemble";
+  const isSelf = trainMode === "self_reassemble";
   const ordered = isDisasm ? [...ASSEMBLY_STAGES].reverse() : ASSEMBLY_STAGES;
   const nextStage = getExpectedStage();
 
   asmStageHeader.textContent = isDisasm
-    ? "Disassembly Order (Inlet Hose → Mixer → PCP → Hopper Body):"
-    : "Reassembly Order (Hopper Body → PCP → Mixer → Inlet Hose):";
+    ? "Disassembly Order (Inlet Hose → Coupling/Mixer → PCP → Hopper):"
+    : isSelf
+    ? "Self-Assembly Mode: Click the 3D parts in the right order!"
+    : "Reassembly Order (Hopper → PCP → Coupling/Mixer → Inlet Hose):";
 
   ordered.forEach((stg) => {
     const isInstalled = installedStages.has(stg.stage);
     const done = isDisasm ? !isInstalled : isInstalled;
-    const isNext = stg.stage === nextStage;
+    const isNext = !isSelf && stg.stage === nextStage;
 
     const btn = document.createElement("button");
     btn.className = "step-btn";
@@ -353,7 +357,7 @@ function renderStageButtons() {
       btn.style.background = "rgba(59, 130, 246, 0.14)";
     }
 
-    const title = isDisasm ? stg.removeTitle : stg.installTitle;
+    const title = isDisasm ? stg.removeTitle : isSelf ? stg.installTitle.replace(/^\d+\.\s*/, "") : stg.installTitle;
     const detail = isDisasm ? stg.removeDetail : stg.installDetail;
     const tag = trainMode ? (done ? " [DONE]" : isNext ? " [NEXT]" : "") : "";
     btn.innerHTML = `<strong>${title}${tag}</strong><small>${detail}</small>`;
@@ -379,19 +383,24 @@ function handleStageAttempt(stageNum) {
   if (!expected) return;
 
   if (stageNum !== expected) {
+    selfMistakes += 1;
     const expCfg = ASSEMBLY_STAGES.find((s) => s.stage === expected);
-    if (trainMode === "reassemble") {
+    if (trainMode === "self_reassemble") {
+      asmStatus.textContent = `Wrong part! Think about what mounts first (Mistakes: ${selfMistakes}).`;
+      viewport.highlightStageParts([]);
+    } else if (trainMode === "reassemble") {
       asmStatus.textContent = `Out of order! Next step: ${expCfg.installTitle}`;
+      viewport.highlightStageParts(expCfg.parts);
     } else {
       asmStatus.textContent = `Out of order! Next step: ${expCfg.removeTitle}`;
+      viewport.highlightStageParts(expCfg.parts);
     }
     asmStatus.style.color = "#f59e0b";
-    viewport.highlightStageParts(expCfg.parts);
     return;
   }
 
   const doneCfg = ASSEMBLY_STAGES.find((s) => s.stage === stageNum);
-  if (trainMode === "reassemble") {
+  if (trainMode === "reassemble" || trainMode === "self_reassemble") {
     installedStages.add(stageNum);
   } else {
     installedStages.delete(stageNum);
@@ -402,10 +411,16 @@ function handleStageAttempt(stageNum) {
   const next = getExpectedStage();
   if (!next) {
     asmStatus.textContent =
-      trainMode === "reassemble"
-        ? "Complete! E-Axis reassembled in order (Hopper → PCP → Mixer → Inlet Hose)."
-        : "Complete! E-Axis disassembled safely in reverse order.";
+      trainMode === "disassemble"
+        ? "Complete! Disassembled in order (Inlet Hose → Coupling/Mixer → PCP → Hopper)."
+        : trainMode === "self_reassemble"
+        ? `Complete! You reassembled the E-Axis yourself (${selfMistakes} mistakes).`
+        : "Complete! E-Axis reassembled in order (Hopper → PCP → Coupling/Mixer → Inlet Hose).";
     asmStatus.style.color = "#10b981";
+    viewport.highlightStageParts([]);
+  } else if (trainMode === "self_reassemble") {
+    asmStatus.textContent = `Installed ${doneCfg.key.toUpperCase()}! Click the next 3D assembly to install (${installedStages.size}/4).`;
+    asmStatus.style.color = "#93c5fd";
     viewport.highlightStageParts([]);
   } else {
     const nextCfg = ASSEMBLY_STAGES.find((s) => s.stage === next);
@@ -419,12 +434,25 @@ function handleStageAttempt(stageNum) {
 document.getElementById("startReasmBtn").addEventListener("click", () => {
   running = false;
   trainMode = "reassemble";
+  selfMistakes = 0;
   installedStages = new Set();
   syncAssemblyViewport();
   const nextCfg = ASSEMBLY_STAGES[0];
   viewport.highlightStageParts(nextCfg.parts);
   showPartInspector(nextCfg.focusPart);
-  asmStatus.textContent = "Reassembly started! Click Step 1 (or click the Hopper Body in 3D).";
+  asmStatus.textContent = "Guided Reassembly: click Step 1 (or click the glowing Hopper Body in 3D).";
+  asmStatus.style.color = "#fde68a";
+  renderStageButtons();
+});
+
+document.getElementById("selfQuizBtn").addEventListener("click", () => {
+  running = false;
+  trainMode = "self_reassemble";
+  selfMistakes = 0;
+  installedStages = new Set();
+  syncAssemblyViewport();
+  viewport.highlightStageParts([]);
+  asmStatus.textContent = "Self-Assembly Mode (no hints): click the 3D parts in order to build the E-Axis back!";
   asmStatus.style.color = "#fde68a";
   renderStageButtons();
 });
@@ -432,12 +460,13 @@ document.getElementById("startReasmBtn").addEventListener("click", () => {
 document.getElementById("startDisasmBtn").addEventListener("click", () => {
   running = false;
   trainMode = "disassemble";
+  selfMistakes = 0;
   installedStages = new Set([1, 2, 3, 4]);
   syncAssemblyViewport();
   const firstCfg = ASSEMBLY_STAGES[3];
   viewport.highlightStageParts(firstCfg.parts);
   showPartInspector(firstCfg.focusPart);
-  asmStatus.textContent = "Disassembly started! Remove the Inlet Material Hose & 316 Tri-Clamp first.";
+  asmStatus.textContent = "Disassembly started! First remove the Inlet Material Hose & 316 Tri-Clamp.";
   asmStatus.style.color = "#fde68a";
   renderStageButtons();
 });
@@ -451,17 +480,20 @@ document.getElementById("nextStepBtn").addEventListener("click", () => {
   if (exp) handleStageAttempt(exp);
 });
 
-document.getElementById("exitAsmBtn").addEventListener("click", () => {
+function assembleAllBack() {
   trainMode = null;
   installedStages = new Set([1, 2, 3, 4]);
   explodeSlider.value = 0;
   explodeVal.textContent = "0%";
   viewport.setExplode(0);
   viewport.highlightStageParts([]);
-  asmStatus.textContent = "Full machine assembled. Ready to run or inspect.";
-  asmStatus.style.color = "#94a3b8";
+  asmStatus.textContent = "All parts assembled back together.";
+  asmStatus.style.color = "#10b981";
   renderStageButtons();
-});
+}
+
+document.getElementById("exitAsmBtn").addEventListener("click", assembleAllBack);
+document.getElementById("assembleHudBtn").addEventListener("click", assembleAllBack);
 
 renderStageButtons();
 
